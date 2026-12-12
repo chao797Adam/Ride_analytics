@@ -37,11 +37,27 @@ The Python simulator generates ride events and writes JSONL files to `/Volumes/w
 
 The `bronze_ride_events` streaming table uses Auto Loader to discover and incrementally ingest new files with an explicit schema. An `_ingest_time` column records the ingestion timestamp.
 
-### 3.1 Simulator and landing volume
+### 3.1 Simulator and Landing Volume
 
 The simulator produces synthetic ride events for five Indian cities: Bangalore, Mumbai, Delhi, Chennai and Hyderabad. Each event includes ride and driver identifiers, locations, status, distance, fare and surge multiplier. Peak-hour pricing uses a multiplier greater than 1; off-peak pricing uses 1.0. Randomly generated results are not expected to match the tutorial's exact values.
 
-### 3.2 Auto Loader ingestion pattern
+Unlike Kafka-based streaming ingestion, this project adopts a file-based streaming approach. A Python simulator continuously generates synthetic ride events and writes them as JSONL files into a Unity Catalog Volume, without requiring Kafka or an external message broker.
+
+The simulator is executed through a Databricks Job using Serverless Compute.
+
+![Simulator Job](Assets/simulator%20job.png)
+
+The data generation and ingestion workflow is:
+
+1. Run the simulator job to generate synthetic ride events.
+2. The simulator continuously writes JSONL files into the landing volume.
+3. Cancel the simulator job after sufficient data has been generated.
+4. Run the Lakeflow SDP pipeline to incrementally ingest and process the newly generated files.
+5. Repeat the process to generate additional batches and validate incremental processing.
+
+Generating data across multiple runs provides a richer dataset for meaningful Gold-layer aggregations, including daily revenue, cancellation rates, pickup demand, city-level performance and revenue per minute.
+
+### 3.2 Auto Loader Ingestion Pattern
 
 The following core transformation illustrates the Bronze implementation (with `RIDE_SCHEMA` defined in the pipeline source):
 
@@ -65,6 +81,10 @@ def bronze_ride_events():
 ```
 
 Lakeflow manages streaming progress and checkpointing. New landing files can be processed on subsequent pipeline updates without manually tracking file names.
+
+The initial ingestion processed 435 ride events. A subsequent simulator run generated an additional 210 events, bringing the total to 645 records in both the Bronze and Silver layers.
+
+This validates the incremental ingestion pattern, where newly generated JSONL files are discovered and processed by Auto Loader without requiring a full refresh.
 
 ## 4. Silver Layer — Data Quality and Enrichment
 
@@ -279,11 +299,15 @@ The total revenue matches the daily KPI for December 12. The 180-minute test is 
 
 The lineage screenshot shows all nine pipeline datasets and the selected Gold model's successful execution. It does not establish that all nine were refreshed in a single final run. A final no-new-file rerun to verify unchanged Bronze and Silver counts is not documented here.
 
+
 ## 7. Key Learnings
 
-- **Streaming ingestion:** Auto Loader discovers new files; Lakeflow manages streaming progress and dependencies.
-- **Data quality:** `expect_or_drop` rejects invalid records and exposes expectation metrics.
-- **Business aggregation:** Gold models reuse a common aggregation pattern with different grains, filters and metrics.
+- **Declarative pipelines:** Lakeflow SDP simplifies pipeline development by automatically managing dependencies, execution order, checkpoints, and data lineage.
+- **Streaming ingestion patterns:** Streaming ingestion does not necessarily require Kafka or a message broker. This project uses a Python simulator to generate JSONL files, while Auto Loader incrementally discovers and processes new files from a Unity Catalog Volume.
+- **Incremental data generation and validation:** Running the simulator job multiple times generates additional batches of ride events. The job is manually started and cancelled after sufficient data has been generated, allowing incremental ingestion to be validated and providing richer datasets for meaningful Gold-layer aggregations.
+- **Data quality:** Silver-layer expectations enforce business rules and automatically drop invalid records, with data quality metrics available through the Lakeflow pipeline monitoring interface.
+- **Business aggregations:** Gold models apply different aggregation granularities, including daily, per-minute, city-level, zone-level, and cancellation-level analytics.
 - **SQL semantics:** `AVG` ignores NULL values; adding `ELSE 0` changes the average. Percentage metrics require multiplication by 100, and monetary metrics require consistent rounding.
+- **SQL and PySpark equivalence:** All seven Gold models were independently implemented in SQL and compared with the corresponding PySpark transformations to reinforce business logic and aggregation techniques.
 - **Materialized views:** The Gold transformations use batch reads (`spark.read.table`), not streaming window aggregations. Lakeflow refreshes the views; time-relative filters are evaluated during refresh, not continuously as time passes.
 - **Scope:** This practice covers the simulator, Bronze and Silver streaming tables, and seven Gold materialized views. Dashboard, CI/CD and additional models in the upstream repository are outside the implemented scope.
